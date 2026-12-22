@@ -1,0 +1,47 @@
+syntax = "proto3";
+package mcp.annotations.v1;
+
+import "google/protobuf/descriptor.proto";
+
+option go_package = "github.com/flightzw/protoc-gen-go-mcp/annotations/v1;annotationsv1";
+
+extend google.protobuf.MethodOptions {
+  // High-range private extension number to minimize collisions;
+  // allocate a global extension number if published publicly.
+  ToolOptions tool = 81201;
+}
+
+extend google.protobuf.FieldOptions {
+  // High-range private extension number for MCP-specific field metadata.
+  FieldOptions field = 81202;
+}
+
+message ToolOptions {
+  // MCP tool name; when empty, defaults to snake_case(<rpc>) prefixed with tool_prefix.
+  string name = 1;
+  // Tool description; falls back to (gnostic.openapi.v3.operation).description/summary then RPC comments.
+  string description = 2;
+  // Human-readable title mapped to MCP ToolAnnotations.Title.
+  string title = 3;
+  // Indicates whether the tool is read-only (maps to ToolAnnotations.ReadOnlyHint, default false).
+  bool read_only = 4;
+  // Indicates whether the tool is idempotent (maps to ToolAnnotations.IdempotentHint, default false).
+  bool idempotent = 5;
+  // Indicates whether the tool may perform destructive updates (maps to ToolAnnotations.DestructiveHint *bool).
+  optional bool destructive = 6;
+  // Indicates whether the tool interacts with an open world (maps to ToolAnnotations.OpenWorldHint *bool).
+  optional bool open_world = 7;
+}
+
+message FieldOptions {
+  // LLM-focused field description; takes precedence over (gnostic.openapi.v3.property).description and comments.
+  string description = 1;
+  // Excludes this field from the generated MCP InputSchema when true.
+  bool ignore = 2;
+  // Explicitly marks whether the field is required in MCP InputSchema, overriding google.api.field_behavior.
+  optional bool required = 3;
+  // JSON Schema format hint (e.g. "date-time", "email", "uuid").
+  string format = 4;
+  // Default value hint emitted as JSON Schema "default".
+  string default_value = 5;
+}

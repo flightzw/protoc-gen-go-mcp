@@ -1,0 +1,8 @@
+version: v2
+inputs:
+  - directory: proto
+plugins:
+  - local: ["go", "run", "google.golang.org/protobuf/cmd/protoc-gen-go"]
+    out: .
+    opt:
+      - module=github.com/flightzw/protoc-gen-go-mcp
