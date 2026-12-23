@@ -1,6 +1,7 @@
 version: v2
 modules:
   - path: proto
+  - path: examples/api
 lint:
   use:
     - STANDARD

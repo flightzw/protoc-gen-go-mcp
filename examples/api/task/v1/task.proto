@@ -1,0 +1,101 @@
+syntax = "proto3";
+
+package task.v1;
+
+import "google/protobuf/timestamp.proto";
+import "mcp/annotations/v1/annotations.proto";
+
+option go_package = "github.com/flightzw/protoc-gen-go-mcp/examples/api/task/v1;taskv1";
+
+service TaskService {
+  // Fetch a task by its ID.
+  rpc GetTask(GetTaskRequest) returns (GetTaskResponse) {
+    option (mcp.annotations.v1.tool) = {
+      title: "Get Task"
+      read_only: true
+      idempotent: true
+      destructive: false
+      open_world: false
+    };
+  }
+
+  // Create a new task item.
+  rpc CreateTask(CreateTaskRequest) returns (CreateTaskResponse) {
+    option (mcp.annotations.v1.tool) = {
+      title: "Create Task"
+      destructive: false
+      open_world: false
+    };
+  }
+
+  // Permanently delete a task by ID.
+  rpc DeleteTask(DeleteTaskRequest) returns (DeleteTaskResponse) {
+    option (mcp.annotations.v1.tool) = {
+      title: "Delete Task"
+      idempotent: true
+      destructive: true
+      open_world: false
+    };
+  }
+
+  // Unannotated RPC: intentionally skipped by protoc-gen-go-mcp.
+  rpc InternalSync(InternalSyncRequest) returns (InternalSyncResponse);
+}
+
+message GetTaskRequest {
+  string id = 1 [(mcp.annotations.v1.field) = {
+    description: "Task unique identifier"
+    required: true
+    format: "uuid"
+  }];
+}
+message GetTaskResponse {
+  Task task = 1;
+}
+
+message CreateTaskRequest {
+  string title = 1 [(mcp.annotations.v1.field) = {
+    description: "Short task title"
+    required: true
+  }];
+  TaskPriority priority = 2 [(mcp.annotations.v1.field) = {
+    description: "Task priority level"
+    default_value: "TASK_PRIORITY_NORMAL"
+  }];
+  optional google.protobuf.Timestamp due_at = 3;
+  // Internal caller token injected by middleware; hidden from MCP InputSchema.
+  string internal_actor = 4 [(mcp.annotations.v1.field) = {ignore: true}];
+}
+message CreateTaskResponse {
+  Task task = 1;
+}
+
+message DeleteTaskRequest {
+  string id = 1 [(mcp.annotations.v1.field) = {
+    description: "Task ID to delete"
+    required: true
+  }];
+}
+message DeleteTaskResponse {}
+
+message InternalSyncRequest {}
+message InternalSyncResponse {}
+
+message Task {
+  string id = 1;
+  string title = 2;
+  TaskPriority priority = 3;
+  bool completed = 4;
+  google.protobuf.Timestamp due_at = 5;
+}
+
+enum TaskPriority {
+  // Default unspecified priority.
+  TASK_PRIORITY_UNSPECIFIED = 0;
+  // Low priority task.
+  TASK_PRIORITY_LOW = 1;
+  // Normal priority task.
+  TASK_PRIORITY_NORMAL = 2;
+  // High priority urgent task.
+  TASK_PRIORITY_HIGH = 3;
+}

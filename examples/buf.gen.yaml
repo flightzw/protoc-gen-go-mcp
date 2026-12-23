@@ -1,0 +1,14 @@
+version: v2
+inputs:
+  - directory: examples/api
+plugins:
+  - local: ["go", "run", "google.golang.org/protobuf/cmd/protoc-gen-go"]
+    out: examples/api
+    opt:
+      - paths=source_relative
+  - local: ["go", "run", "."]
+    out: examples/api
+    opt:
+      - paths=source_relative
+      - naming=json
+      - enum_type=string
