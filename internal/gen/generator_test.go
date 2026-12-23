@@ -216,6 +216,9 @@ func TestGenerateFileFullSchemaAndCodeValidity(t *testing.T) {
 		Destructive: boolPtr(false),
 		OpenWorld:   boolPtr(false),
 	})
+	proto.SetExtension(methodOpts, annotations.E_Http, &annotations.HttpRule{
+		Pattern: &annotations.HttpRule_Put{Put: "/demo/v1/accounts/{account_id}"},
+	})
 	proto.SetExtension(methodOpts, openapiv3.E_Operation, &openapiv3.Operation{
 		Summary:     "更新账号",
 		Description: "根据 ID 更新账号信息",
@@ -224,6 +227,11 @@ func TestGenerateFileFullSchemaAndCodeValidity(t *testing.T) {
 	emptyMethodOpts := &descriptorpb.MethodOptions{}
 	proto.SetExtension(emptyMethodOpts, annotationsv1.E_Tool, &annotationsv1.ToolOptions{
 		ReadOnly: true,
+	})
+	proto.SetExtension(emptyMethodOpts, annotations.E_Http, &annotations.HttpRule{
+		Pattern: &annotations.HttpRule_Custom{
+			Custom: &annotations.CustomHttpPattern{Kind: "HEAD", Path: "/demo/v1/health"},
+		},
 	})
 
 	file := &descriptorpb.FileDescriptorProto{
@@ -413,6 +421,18 @@ func TestGenerateFileFullSchemaAndCodeValidity(t *testing.T) {
 			}
 			if !strings.Contains(normalized, `Description: "Check service health"`) {
 				t.Fatalf("expected RPC leading comment fallback:\n%s", content)
+			}
+			if !strings.Contains(normalized, `func AccountServiceMCPTools() []runtime.ToolMeta`) {
+				t.Fatalf("expected AccountServiceMCPTools function:\n%s", content)
+			}
+			if !strings.Contains(normalized, `HTTPMethod: "PUT", HTTPPath: "/demo/v1/accounts/{account_id}",`) {
+				t.Fatalf("expected PUT HTTP binding in ToolMeta:\n%s", content)
+			}
+			if strings.Contains(normalized, `"HEAD"`) || strings.Contains(normalized, `"/demo/v1/health"`) {
+				t.Fatalf("expected custom HTTP pattern to be ignored:\n%s", content)
+			}
+			if !strings.Contains(normalized, `runtime.RegisterTool(s, &mcp.Tool{`) {
+				t.Fatalf("expected runtime.RegisterTool call in RegisterAccountServiceMCPServer:\n%s", content)
 			}
 
 			// Inspect UpdateAccount InputSchema directly.
@@ -644,5 +664,70 @@ func TestGenerateFileFieldOptions(t *testing.T) {
 	reqFields := schema["required"].([]any)
 	if len(reqFields) != 1 || reqFields[0] != "pageSize" {
 		t.Fatalf("expected required=[pageSize], got %+v", reqFields)
+	}
+}
+
+func TestResolveHTTPBinding(t *testing.T) {
+	makeMethod := func(name string, rule *annotations.HttpRule) *descriptorpb.MethodDescriptorProto {
+		opts := &descriptorpb.MethodOptions{}
+		if rule != nil {
+			proto.SetExtension(opts, annotations.E_Http, rule)
+		}
+		return &descriptorpb.MethodDescriptorProto{
+			Name:       strPtr(name),
+			InputType:  strPtr(".demo.v1.Req"),
+			OutputType: strPtr(".demo.v1.Req"),
+			Options:    opts,
+		}
+	}
+
+	file := &descriptorpb.FileDescriptorProto{
+		Name:        strPtr("demo/v1/http.proto"),
+		Package:     strPtr("demo.v1"),
+		Syntax:      strPtr("proto3"),
+		Options:     &descriptorpb.FileOptions{GoPackage: strPtr("example.com/demo/v1;v1")},
+		MessageType: []*descriptorpb.DescriptorProto{{Name: strPtr("Req")}},
+		Service: []*descriptorpb.ServiceDescriptorProto{
+			{
+				Name: strPtr("HTTPService"),
+				Method: []*descriptorpb.MethodDescriptorProto{
+					makeMethod("GetItem", &annotations.HttpRule{Pattern: &annotations.HttpRule_Get{Get: "/v1/items/{id}"}}),
+					makeMethod("PutItem", &annotations.HttpRule{Pattern: &annotations.HttpRule_Put{Put: "/v1/items/{id}"}}),
+					makeMethod("PostItem", &annotations.HttpRule{Pattern: &annotations.HttpRule_Post{Post: "/v1/items"}}),
+					makeMethod("DeleteItem", &annotations.HttpRule{Pattern: &annotations.HttpRule_Delete{Delete: "/v1/items/{id}"}}),
+					makeMethod("PatchItem", &annotations.HttpRule{Pattern: &annotations.HttpRule_Patch{Patch: "/v1/items/{id}"}}),
+					makeMethod("CustomItem", &annotations.HttpRule{Pattern: &annotations.HttpRule_Custom{Custom: &annotations.CustomHttpPattern{Kind: "OPTIONS", Path: "/v1/items"}}}),
+					makeMethod("NoHTTP", nil),
+				},
+			},
+		},
+	}
+
+	plugin, err := protogen.Options{}.New(&pluginpb.CodeGeneratorRequest{
+		FileToGenerate: []string{"demo/v1/http.proto"},
+		ProtoFile:      []*descriptorpb.FileDescriptorProto{file},
+	})
+	if err != nil {
+		t.Fatalf("protogen.New: %v", err)
+	}
+
+	want := []struct {
+		method string
+		path   string
+	}{
+		{"GET", "/v1/items/{id}"},
+		{"PUT", "/v1/items/{id}"},
+		{"POST", "/v1/items"},
+		{"DELETE", "/v1/items/{id}"},
+		{"PATCH", "/v1/items/{id}"},
+		{"", ""},
+		{"", ""},
+	}
+	for i, m := range plugin.Files[0].Services[0].Methods {
+		gotMethod, gotPath := resolveHTTPBinding(m)
+		if gotMethod != want[i].method || gotPath != want[i].path {
+			t.Errorf("%s: resolveHTTPBinding() = (%q, %q), want (%q, %q)",
+				m.GoName, gotMethod, gotPath, want[i].method, want[i].path)
+		}
 	}
 }

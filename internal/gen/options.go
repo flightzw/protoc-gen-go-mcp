@@ -58,6 +58,34 @@ func parseToolOptions(method *protogen.Method) (*annotationsv1.ToolOptions, bool
 	return ext, true
 }
 
+// resolveHTTPBinding extracts the primary google.api.http binding for standard HTTP methods
+// (GET, PUT, POST, DELETE, PATCH). Other patterns (e.g. custom) and missing annotations
+// return empty strings.
+func resolveHTTPBinding(method *protogen.Method) (httpMethod, httpPath string) {
+	opts := method.Desc.Options()
+	if opts == nil || !proto.HasExtension(opts, annotations.E_Http) {
+		return "", ""
+	}
+	rule, ok := proto.GetExtension(opts, annotations.E_Http).(*annotations.HttpRule)
+	if !ok || rule == nil {
+		return "", ""
+	}
+	switch p := rule.GetPattern().(type) {
+	case *annotations.HttpRule_Get:
+		return "GET", p.Get
+	case *annotations.HttpRule_Put:
+		return "PUT", p.Put
+	case *annotations.HttpRule_Post:
+		return "POST", p.Post
+	case *annotations.HttpRule_Delete:
+		return "DELETE", p.Delete
+	case *annotations.HttpRule_Patch:
+		return "PATCH", p.Patch
+	default:
+		return "", ""
+	}
+}
+
 func resolveToolName(method *protogen.Method, toolOpts *annotationsv1.ToolOptions, prefix string) (string, error) {
 	base := strings.TrimSpace(toolOpts.GetName())
 	if base == "" {
