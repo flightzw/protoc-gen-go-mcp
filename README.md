@@ -75,10 +75,12 @@ v1.RegisterAccountServiceMCPServer(
 ```text
 protoc-gen-go-mcp/
 ├── main.go                     # protoc 插件 CLI 入口
-├── internal/gen/               # 代码生成、注解解析与 JSON Schema 构建
-├── runtime/                    # 生成代码依赖的运行期轻量库（中间件、上下文、结果转换）
+├── internal/gen/               # 代码生成、模板、注解解析与 JSON Schema 构建
+├── runtime/                    # 生成代码依赖的运行期轻量库（ToolMeta、ToolFilter、中间件、上下文、结果转换）
 ├── proto/mcp/annotations/v1/   # 方法级与字段级注解 proto 源码
 ├── annotations/v1/             # 注解 proto 编译产物
+├── examples/                   # 示例 proto、生成产物与可运行 MCP Server
+├── buf.yaml                    # Buf module 与 lint 配置
 ├── buf.gen.yaml                # 注解代码生成配置
 └── docs/design.md              # 详细设计方案
 ```
@@ -89,8 +91,14 @@ protoc-gen-go-mcp/
 # 重新生成注解 Go 代码
 buf generate
 
+# 重新生成示例 Go 代码
+buf generate --template examples/buf.gen.yaml
+
 # 运行单元测试
 go test ./...
+
+# 启动示例 MCP Server
+go run ./examples/server
 ```
 
 ## 详细文档

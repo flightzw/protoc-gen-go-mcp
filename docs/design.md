@@ -91,20 +91,23 @@ rpc GetAccount(GetAccountRequest) returns (GetAccountReply) {
 protoc-gen-go-mcp/
 ├── go.mod                             # 独立 Go Module（依赖 google.golang.org/protobuf 与 go-sdk v1.7.0+）
 ├── go.sum
+├── buf.yaml                           # Buf module 根路径与 lint 配置
 ├── buf.gen.yaml                       # 注解 proto 代码生成配置（buf generate）
+├── LICENSE                            # MIT 许可证
 ├── docs/
 │   └── design.md                      # 本设计方案
 ├── README.md                          # 快速开始与使用说明
 ├── main.go                            # 构建期 CLI（protogen.Options{}.Run 入口）
 ├── internal/
 │   └── gen/
-│       ├── generator.go               # Service/Method 过滤、编译期校验与 *_mcp.pb.go 代码生成
+│       ├── generator.go               # Service/Method 过滤、编译期校验与 *_mcp.pb.go 模板渲染
 │       ├── generator_test.go          # 代码生成与 Schema 单元测试
-│       ├── options.go                 # 解析 mcp.annotations.v1.tool / openapi.v3 / field_behavior / 注释回退
+│       ├── mcp.go.tmpl                # *_mcp.pb.go 代码生成模板（go:embed）
+│       ├── options.go                 # 解析 mcp.annotations.v1.tool / google.api.http / openapi.v3 / field_behavior / 注释回退
 │       └── schema.go                  # protogen.Message -> JSON Schema 递归构建（含 WKT/optional/oneof/环检测）
 ├── runtime/                           # 运行期轻量库包（生成代码与宿主中间件共同依赖）
-│   ├── middleware.go                  # Handler、Middleware、Chain、RegisterOption（WithMiddleware 等）
-│   ├── context.go                     # Operation / ToolName / CallToolRequest 上下文读写
+│   ├── middleware.go                  # Handler、Middleware、ToolMeta、ToolFilter、Chain、RegisterOption
+│   ├── context.go                     # ToolMeta / Operation / ToolName / CallToolRequest 上下文读写
 │   ├── result.go                      # protojson 编解码选项、ErrorHandler 与 CallToolResult 转换辅助
 │   └── runtime_test.go                # 运行期库单元测试
 ├── proto/
@@ -133,6 +136,9 @@ protoc-gen-go-mcp/
 2. **名称合法性校验**：编译期校验最终 Tool 名称必须匹配 `^[a-zA-Z0-9_-]{1,64}$`，同时满足主流 MCP 客户端限制及 MCP `2026-07-28` 规范中 `Mcp-Name` HTTP Header 的合法性要求；不合法时直接报错。
 3. **重名检测**：同一文件或同一服务内若出现重复 Tool 名称，编译期直接报错。
 4. **流式 RPC 校验**：对标记了 `mcp.annotations.v1.tool` 的 Client / Server / Bidi Streaming RPC，编译期直接报错。
+5. **HTTP 元数据提取规则**：编译期读取 RPC 上的 `(google.api.http)` 主绑定（忽略 `additional_bindings`），写入生成代码的 `runtime.ToolMeta`：
+   - **仅支持 `get` / `put` / `post` / `delete` / `patch` 五种标准 pattern**，`HTTPMethod` 统一规范为大写（`"GET"` / `"PUT"` / `"POST"` / `"DELETE"` / `"PATCH"`），`HTTPPath` 原样保留 proto 中的路径模板；
+   - **不支持 `custom` 等其他 pattern**：未配置 `google.api.http` 或使用非上述五种 pattern 时，不提取 HTTP 绑定，`HTTPMethod` 与 `HTTPPath` 保持为空字符串（由宿主侧按需做 Fail-Closed 校验）。
 
 ---
 
@@ -153,14 +159,27 @@ import (
 type Handler func(ctx context.Context, req any) (any, error)
 type Middleware func(Handler) Handler
 type ErrorHandler func(ctx context.Context, err error) (*mcp.CallToolResult, error)
+type ToolFilter func(ToolMeta) bool
+
+// ToolMeta 描述单个 MCP Tool 在编译期确定的静态元数据（不耦合任何鉴权框架）。
+type ToolMeta struct {
+	Name       string // MCP Tool 名称，例如 "get_account"
+	Operation  string // Protobuf 完整方法名，例如 "/platform.v1.AccountService/GetAccount"
+	HTTPMethod string // 大写标准方法（GET/PUT/POST/DELETE/PATCH）；无注解或非标准 pattern 时为空，仅取主绑定
+	HTTPPath   string // google.api.http 原始路径模板，例如 "/platform/v1/accounts/{id}"；无注解或非标准 pattern 时为空
+	ReadOnly   bool   // 来自 (mcp.annotations.v1.tool).read_only
+}
 
 type RegisterOption func(*RegisterOptions)
 
 func WithMiddleware(m ...Middleware) RegisterOption
 func WithErrorHandler(fn ErrorHandler) RegisterOption
+func WithToolFilter(fn ToolFilter) RegisterOption
 func WithMarshalOptions(opts protojson.MarshalOptions) RegisterOption
 func WithUnmarshalOptions(opts protojson.UnmarshalOptions) RegisterOption
 
+func WithToolMeta(ctx context.Context, meta ToolMeta) context.Context
+func ToolMetaFromContext(ctx context.Context) (ToolMeta, bool)
 func WithOperation(ctx context.Context, op string) context.Context
 func OperationFromContext(ctx context.Context) (string, bool)
 func WithToolName(ctx context.Context, name string) context.Context
@@ -196,9 +215,22 @@ type AccountServiceMCPServer interface {
 	GetAccount(context.Context, *GetAccountRequest) (*GetAccountReply, error)
 }
 
+// AccountServiceMCPTools 返回该 Service 下所有 MCP Tool 的静态元数据副本，便于宿主做事前裁剪、权限同步或审计导出。
+func AccountServiceMCPTools() []mcpruntime.ToolMeta {
+	return []mcpruntime.ToolMeta{
+		{
+			Name:       MCPToolAccountServiceGetAccount,
+			Operation:  MCPOperationAccountServiceGetAccount,
+			HTTPMethod: "GET",
+			HTTPPath:   "/platform/v1/accounts/{id}",
+			ReadOnly:   true,
+		},
+	}
+}
+
 func RegisterAccountServiceMCPServer(s *mcp.Server, srv AccountServiceMCPServer, opts ...mcpruntime.RegisterOption) {
-	// 1. 解析 opts，初始化默认 MarshalOptions（联动 naming / enum_type）、UnmarshalOptions（默认 DiscardUnknown: true）与 ErrorHandler
-	// 2. 通过 s.AddTool(&mcp.Tool{Name, Description, InputSchema, Annotations}, handler) 注册每个标记的 RPC
+	// 1. 解析 opts，初始化默认 MarshalOptions（联动 naming / enum_type）、UnmarshalOptions（默认 DiscardUnknown: true）、ErrorHandler 与 ToolFilter
+	// 2. 通过 mcpruntime.RegisterTool(s, &mcp.Tool{...}, tools[i], srv.<Method>, cfg) 完成过滤判断、中间件链预组装与 s.AddTool 注册
 }
 ```
 
@@ -208,7 +240,7 @@ func RegisterAccountServiceMCPServer(s *mcp.Server, srv AccountServiceMCPServer,
    - 若 `req.Params.Arguments` 为空切片或 `null`，先兜底为 `{}`；
    - 使用 `UnmarshalOptions`（默认 `protojson.UnmarshalOptions{DiscardUnknown: true}`）将 `arguments` 解析为 `*<Method>Request`；
    - 反序列化失败时直接交由 `ErrorHandler` 处理。
-2. **注入上下文元信息**：通过 `mcpruntime.WithOperation`、`mcpruntime.WithToolName` 与 `mcpruntime.WithCallToolRequest` 写入 `ctx`。
+2. **注入上下文元信息**：`ExecuteTool` 接收当前工具的 `meta ToolMeta`，通过 `mcpruntime.WithToolMeta(ctx, meta)`、`mcpruntime.WithOperation(ctx, meta.Operation)`、`mcpruntime.WithToolName(ctx, meta.Name)` 与 `mcpruntime.WithCallToolRequest(ctx, req)` 写入 `ctx`。
 3. **中间件链执行**：按注册顺序包装 `opts` 中的 `Middleware`，最内层执行类型断言并调用 `srv.<Method>(ctx, req.(*<Method>Request))`。
 4. **结果与错误转换**：
    - 若返回 `err != nil`，调用 `ErrorHandler`；默认实现返回 `&mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: err.Error()}}}` 与 `nil` 协议错误（让 LLM 感知失败原因并修正重试），宿主可通过 `WithErrorHandler` 自定义错误格式化与脱敏。
@@ -294,11 +326,14 @@ plugins:
 
 ```go
 mcpOpts := []mcpruntime.RegisterOption{
+	mcpruntime.WithToolFilter(func(meta mcpruntime.ToolMeta) bool {
+		return authz.IsAllowed(meta) // 事前裁剪：按编译期元数据过滤待注册的 Tool
+	}),
 	mcpruntime.WithMiddleware(
 		mcpRecoveryMiddleware(),
 		mcpLoggingMiddleware(logger),
-		mcpValidateMiddleware(),         // 对 req.(proto.Message) 执行 protovalidate
-		mcpAuthzMiddleware(authorizer),  // 宿主侧按 mcpruntime.OperationFromContext(ctx) 映射到自身鉴权规则（如 HTTP Method + Path）
+		mcpValidateMiddleware(),        // 对 req.(proto.Message) 执行 protovalidate
+		mcpAuthzMiddleware(authorizer), // 事中鉴权：直接通过 mcpruntime.ToolMetaFromContext(ctx) 读取 HTTPMethod / HTTPPath / Operation
 	),
 	mcpruntime.WithErrorHandler(mcpErrorHandler), // 宿主侧错误脱敏与格式化
 }
