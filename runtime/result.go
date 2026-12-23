@@ -66,13 +66,90 @@ func MarshalReply(reply any, opts protojson.MarshalOptions) (*mcp.CallToolResult
 	}, nil
 }
 
+// NewToolHandler builds an mcp.ToolHandler for a typed Unary RPC method.
+// The middleware chain is composed once at registration time rather than on every tool call.
+func NewToolHandler[ReqVal any, Req interface {
+	*ReqVal
+	proto.Message
+}, Reply proto.Message](
+	meta ToolMeta,
+	invoke func(context.Context, Req) (Reply, error),
+	opts *RegisterOptions,
+) mcp.ToolHandler {
+	if opts == nil {
+		opts = ApplyRegisterOptions(RegisterOptions{
+			UnmarshalOptions: protojson.UnmarshalOptions{DiscardUnknown: true},
+		})
+	}
+	errHandler := opts.ErrorHandler
+	if errHandler == nil {
+		errHandler = DefaultErrorHandler
+	}
+
+	endpoint := func(ctx context.Context, r any) (any, error) {
+		typedReq, ok := r.(Req)
+		if !ok {
+			return nil, fmt.Errorf("mcp runtime: unexpected request type %T", r)
+		}
+		return invoke(ctx, typedReq)
+	}
+	if len(opts.Middlewares) > 0 {
+		endpoint = Chain(opts.Middlewares...)(endpoint)
+	}
+
+	return func(ctx context.Context, callReq *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		ctx = WithToolMeta(ctx, meta)
+		ctx = WithOperation(ctx, meta.Operation)
+		ctx = WithToolName(ctx, meta.Name)
+		if callReq != nil {
+			ctx = WithCallToolRequest(ctx, callReq)
+		}
+
+		var req Req = new(ReqVal)
+		var rawArgs json.RawMessage
+		if callReq != nil && callReq.Params != nil {
+			rawArgs = callReq.Params.Arguments
+		}
+		if err := UnmarshalArguments(rawArgs, req, opts.UnmarshalOptions); err != nil {
+			return errHandler(ctx, fmt.Errorf("invalid arguments: %w", err))
+		}
+
+		resp, err := endpoint(ctx, req)
+		if err != nil {
+			return errHandler(ctx, err)
+		}
+		result, err := MarshalReply(resp, opts.MarshalOptions)
+		if err != nil {
+			return errHandler(ctx, err)
+		}
+		return result, nil
+	}
+}
+
+// RegisterTool conditionally registers tool on s when opts.AllowTool(meta) returns true,
+// binding it to a pre-built handler for invoke.
+func RegisterTool[ReqVal any, Req interface {
+	*ReqVal
+	proto.Message
+}, Reply proto.Message](
+	s *mcp.Server,
+	tool *mcp.Tool,
+	meta ToolMeta,
+	invoke func(context.Context, Req) (Reply, error),
+	opts *RegisterOptions,
+) {
+	if s == nil || tool == nil || !opts.AllowTool(meta) {
+		return
+	}
+	s.AddTool(tool, NewToolHandler(meta, invoke, opts))
+}
+
 // ExecuteTool runs the standard generated MCP tool lifecycle:
 // argument unmarshaling -> context enrichment -> middleware chain -> reply/error conversion.
 func ExecuteTool[Req proto.Message, Reply proto.Message](
 	ctx context.Context,
 	callReq *mcp.CallToolRequest,
-	operation string,
-	toolName string,
+	meta ToolMeta,
 	newReq func() Req,
 	invoke func(context.Context, Req) (Reply, error),
 	opts *RegisterOptions,
@@ -87,8 +164,9 @@ func ExecuteTool[Req proto.Message, Reply proto.Message](
 		errHandler = DefaultErrorHandler
 	}
 
-	ctx = WithOperation(ctx, operation)
-	ctx = WithToolName(ctx, toolName)
+	ctx = WithToolMeta(ctx, meta)
+	ctx = WithOperation(ctx, meta.Operation)
+	ctx = WithToolName(ctx, meta.Name)
 	if callReq != nil {
 		ctx = WithCallToolRequest(ctx, callReq)
 	}

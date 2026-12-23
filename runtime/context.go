@@ -7,10 +7,25 @@ import (
 )
 
 type (
+	toolMetaKey        struct{}
 	operationKey       struct{}
 	toolNameKey        struct{}
 	callToolRequestKey struct{}
 )
+
+// WithToolMeta attaches the compile-time ToolMeta to ctx.
+func WithToolMeta(ctx context.Context, meta ToolMeta) context.Context {
+	return context.WithValue(ctx, toolMetaKey{}, meta)
+}
+
+// ToolMetaFromContext retrieves the ToolMeta attached by WithToolMeta.
+func ToolMetaFromContext(ctx context.Context) (ToolMeta, bool) {
+	if ctx == nil {
+		return ToolMeta{}, false
+	}
+	meta, ok := ctx.Value(toolMetaKey{}).(ToolMeta)
+	return meta, ok
+}
 
 // WithOperation attaches the protobuf full operation name (e.g. "/pkg.Service/Method") to ctx.
 func WithOperation(ctx context.Context, op string) context.Context {

@@ -16,6 +16,9 @@ import (
 
 func TestContextHelpers(t *testing.T) {
 	var nilCtx context.Context
+	if _, ok := mcpruntime.ToolMetaFromContext(nilCtx); ok {
+		t.Fatal("expected false for nil context")
+	}
 	if _, ok := mcpruntime.OperationFromContext(nilCtx); ok {
 		t.Fatal("expected false for nil context")
 	}
@@ -26,25 +29,60 @@ func TestContextHelpers(t *testing.T) {
 		t.Fatal("expected false for nil context")
 	}
 
+	wantMeta := mcpruntime.ToolMeta{
+		Name:       "get_account",
+		Operation:  "/platform.v1.AccountService/GetAccount",
+		HTTPMethod: "GET",
+		HTTPPath:   "/platform/v1/accounts/{id}",
+		ReadOnly:   true,
+	}
 	rawReq := &mcp.CallToolRequest{
 		Params: &mcp.CallToolParamsRaw{Name: "get_account"},
 	}
 	ctx := context.Background()
-	ctx = mcpruntime.WithOperation(ctx, "/platform.v1.AccountService/GetAccount")
-	ctx = mcpruntime.WithToolName(ctx, "get_account")
+	ctx = mcpruntime.WithToolMeta(ctx, wantMeta)
+	ctx = mcpruntime.WithOperation(ctx, wantMeta.Operation)
+	ctx = mcpruntime.WithToolName(ctx, wantMeta.Name)
 	ctx = mcpruntime.WithCallToolRequest(ctx, rawReq)
 
+	gotMeta, ok := mcpruntime.ToolMetaFromContext(ctx)
+	if !ok || gotMeta != wantMeta {
+		t.Fatalf("unexpected tool meta: %+v, ok=%v", gotMeta, ok)
+	}
 	op, ok := mcpruntime.OperationFromContext(ctx)
-	if !ok || op != "/platform.v1.AccountService/GetAccount" {
+	if !ok || op != wantMeta.Operation {
 		t.Fatalf("unexpected operation: %q, ok=%v", op, ok)
 	}
 	name, ok := mcpruntime.ToolNameFromContext(ctx)
-	if !ok || name != "get_account" {
+	if !ok || name != wantMeta.Name {
 		t.Fatalf("unexpected tool name: %q, ok=%v", name, ok)
 	}
 	gotReq, ok := mcpruntime.CallToolRequestFromContext(ctx)
 	if !ok || gotReq != rawReq {
 		t.Fatalf("unexpected call tool request: %v, ok=%v", gotReq, ok)
+	}
+}
+
+func TestToolFilter(t *testing.T) {
+	readOnlyMeta := mcpruntime.ToolMeta{Name: "get_item", ReadOnly: true}
+	writeMeta := mcpruntime.ToolMeta{Name: "delete_item", ReadOnly: false}
+
+	defaultOpts := mcpruntime.ApplyRegisterOptions(mcpruntime.RegisterOptions{})
+	if !defaultOpts.AllowTool(readOnlyMeta) || !defaultOpts.AllowTool(writeMeta) {
+		t.Fatal("expected default options without filter to allow all tools")
+	}
+
+	filteredOpts := mcpruntime.ApplyRegisterOptions(
+		mcpruntime.RegisterOptions{},
+		mcpruntime.WithToolFilter(func(meta mcpruntime.ToolMeta) bool {
+			return meta.ReadOnly
+		}),
+	)
+	if !filteredOpts.AllowTool(readOnlyMeta) {
+		t.Fatal("expected read-only tool to be allowed")
+	}
+	if filteredOpts.AllowTool(writeMeta) {
+		t.Fatal("expected write tool to be filtered out")
 	}
 }
 
@@ -73,16 +111,28 @@ func TestUnmarshalArgumentsEmptyAndNull(t *testing.T) {
 }
 
 func TestExecuteToolLifecycleAndMiddlewareOrder(t *testing.T) {
+	wantMeta := mcpruntime.ToolMeta{
+		Name:       "echo",
+		Operation:  "/demo.v1.DemoService/Echo",
+		HTTPMethod: "POST",
+		HTTPPath:   "/demo/v1/echo",
+		ReadOnly:   true,
+	}
+
 	var trace []string
 	mw1 := func(next mcpruntime.Handler) mcpruntime.Handler {
 		return func(ctx context.Context, req any) (any, error) {
 			trace = append(trace, "mw1:before")
+			meta, ok := mcpruntime.ToolMetaFromContext(ctx)
+			if !ok || meta != wantMeta {
+				t.Errorf("unexpected tool meta in middleware: %+v, ok=%v", meta, ok)
+			}
 			op, ok := mcpruntime.OperationFromContext(ctx)
-			if !ok || op != "/demo.v1.DemoService/Echo" {
+			if !ok || op != wantMeta.Operation {
 				t.Errorf("missing operation in middleware: %q", op)
 			}
 			toolName, ok := mcpruntime.ToolNameFromContext(ctx)
-			if !ok || toolName != "echo" {
+			if !ok || toolName != wantMeta.Name {
 				t.Errorf("missing tool name in middleware: %q", toolName)
 			}
 			if _, ok := mcpruntime.CallToolRequestFromContext(ctx); !ok {
@@ -120,8 +170,7 @@ func TestExecuteToolLifecycleAndMiddlewareOrder(t *testing.T) {
 	res, err := mcpruntime.ExecuteTool(
 		context.Background(),
 		callReq,
-		"/demo.v1.DemoService/Echo",
-		"echo",
+		wantMeta,
 		func() *annotationsv1.ToolOptions { return new(annotationsv1.ToolOptions) },
 		func(_ context.Context, in *annotationsv1.ToolOptions) (*annotationsv1.ToolOptions, error) {
 			trace = append(trace, "handler")
@@ -160,8 +209,7 @@ func TestExecuteToolErrorHandling(t *testing.T) {
 		res, err := mcpruntime.ExecuteTool(
 			context.Background(),
 			&mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Arguments: json.RawMessage(`{}`)}},
-			"/demo.v1.DemoService/Fail",
-			"fail",
+			mcpruntime.ToolMeta{Name: "fail", Operation: "/demo.v1.DemoService/Fail"},
 			func() *annotationsv1.ToolOptions { return new(annotationsv1.ToolOptions) },
 			func(context.Context, *annotationsv1.ToolOptions) (*annotationsv1.ToolOptions, error) {
 				return nil, errors.New("permission denied")
@@ -193,8 +241,7 @@ func TestExecuteToolErrorHandling(t *testing.T) {
 		res, err := mcpruntime.ExecuteTool(
 			context.Background(),
 			&mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Arguments: json.RawMessage(`{invalid`)}},
-			"/demo.v1.DemoService/BadArgs",
-			"bad_args",
+			mcpruntime.ToolMeta{Name: "bad_args", Operation: "/demo.v1.DemoService/BadArgs"},
 			func() *annotationsv1.ToolOptions { return new(annotationsv1.ToolOptions) },
 			func(context.Context, *annotationsv1.ToolOptions) (*annotationsv1.ToolOptions, error) {
 				return &annotationsv1.ToolOptions{}, nil
@@ -225,4 +272,70 @@ func TestAddToolAcceptsGeneratedSchemaShape(t *testing.T) {
 	}, func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		return mcpruntime.MarshalReply(nil, protojson.MarshalOptions{})
 	})
+}
+
+func TestRegisterToolAndNewToolHandler(t *testing.T) {
+	meta := mcpruntime.ToolMeta{
+		Name:       "echo",
+		Operation:  "/demo.v1.DemoService/Echo",
+		HTTPMethod: "POST",
+		HTTPPath:   "/demo/v1/echo",
+		ReadOnly:   true,
+	}
+
+	var gotMeta mcpruntime.ToolMeta
+	opts := mcpruntime.ApplyRegisterOptions(
+		mcpruntime.RegisterOptions{
+			UnmarshalOptions: protojson.UnmarshalOptions{DiscardUnknown: true},
+		},
+		mcpruntime.WithMiddleware(func(next mcpruntime.Handler) mcpruntime.Handler {
+			return func(ctx context.Context, req any) (any, error) {
+				gotMeta, _ = mcpruntime.ToolMetaFromContext(ctx)
+				return next(ctx, req)
+			}
+		}),
+	)
+
+	handler := mcpruntime.NewToolHandler(
+		meta,
+		func(_ context.Context, in *annotationsv1.ToolOptions) (*annotationsv1.ToolOptions, error) {
+			return &annotationsv1.ToolOptions{Name: in.GetName()}, nil
+		},
+		opts,
+	)
+
+	res, err := handler(context.Background(), &mcp.CallToolRequest{
+		Params: &mcp.CallToolParamsRaw{
+			Name:      "echo",
+			Arguments: json.RawMessage(`{"name":"hello"}`),
+		},
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if res.IsError {
+		t.Fatalf("unexpected error result: %+v", res)
+	}
+	if gotMeta != meta {
+		t.Fatalf("middleware meta = %+v, want %+v", gotMeta, meta)
+	}
+	tc := res.Content[0].(*mcp.TextContent)
+	if !strings.Contains(tc.Text, `"hello"`) {
+		t.Fatalf("unexpected reply text: %s", tc.Text)
+	}
+
+	// Verify RegisterTool respects ToolFilter without panicking.
+	srv := mcp.NewServer(&mcp.Implementation{Name: "test", Version: "v1.0.0"}, nil)
+	mcpruntime.RegisterTool(
+		srv,
+		&mcp.Tool{
+			Name:        "echo",
+			InputSchema: json.RawMessage(`{"properties":{},"type":"object"}`),
+		},
+		meta,
+		func(_ context.Context, in *annotationsv1.ToolOptions) (*annotationsv1.ToolOptions, error) {
+			return in, nil
+		},
+		opts,
+	)
 }

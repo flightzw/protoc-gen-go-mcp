@@ -18,12 +18,33 @@ type Middleware func(Handler) Handler
 // ErrorHandler converts a tool execution or argument unmarshaling error into an MCP CallToolResult.
 type ErrorHandler func(ctx context.Context, err error) (*mcp.CallToolResult, error)
 
+// ToolMeta holds compile-time static metadata for a generated MCP tool.
+type ToolMeta struct {
+	Name       string
+	Operation  string
+	HTTPMethod string
+	HTTPPath   string
+	ReadOnly   bool
+}
+
+// ToolFilter decides whether a tool should be registered on the MCP server.
+type ToolFilter func(ToolMeta) bool
+
 // RegisterOptions holds resolved options for registering MCP tools.
 type RegisterOptions struct {
 	Middlewares      []Middleware
 	ErrorHandler     ErrorHandler
+	ToolFilter       ToolFilter
 	MarshalOptions   protojson.MarshalOptions
 	UnmarshalOptions protojson.UnmarshalOptions
+}
+
+// AllowTool reports whether meta passes the configured ToolFilter, returning true when no filter is set.
+func (o *RegisterOptions) AllowTool(meta ToolMeta) bool {
+	if o == nil || o.ToolFilter == nil {
+		return true
+	}
+	return o.ToolFilter(meta)
 }
 
 // RegisterOption configures tool registration behavior.
@@ -45,6 +66,15 @@ func WithErrorHandler(fn ErrorHandler) RegisterOption {
 	return func(o *RegisterOptions) {
 		if fn != nil {
 			o.ErrorHandler = fn
+		}
+	}
+}
+
+// WithToolFilter configures a predicate to selectively register tools on the MCP server.
+func WithToolFilter(fn ToolFilter) RegisterOption {
+	return func(o *RegisterOptions) {
+		if fn != nil {
+			o.ToolFilter = fn
 		}
 	}
 }
