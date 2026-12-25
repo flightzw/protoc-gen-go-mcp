@@ -106,10 +106,13 @@ protoc-gen-go-mcp/
 │       ├── options.go                 # 解析 mcp.annotations.v1.tool / google.api.http / openapi.v3 / field_behavior / 注释回退
 │       └── schema.go                  # protogen.Message -> JSON Schema 递归构建（含 WKT/optional/oneof/环检测）
 ├── runtime/                           # 运行期轻量库包（生成代码与宿主中间件共同依赖）
+│   ├── registrar.go                   # ToolRegistrar、OptionProvider、ToolRecorder、ApplyRegisterOptionsFor
+│   ├── server.go                      # 声明式 Server 容器、ToolSelector、InMemorySession、StreamableHTTPHandler
 │   ├── middleware.go                  # Handler、Middleware、ToolMeta、ToolFilter、Chain、RegisterOption
 │   ├── context.go                     # ToolMeta / Operation / ToolName / CallToolRequest 上下文读写
-│   ├── result.go                      # protojson 编解码选项、ErrorHandler 与 CallToolResult 转换辅助
-│   └── runtime_test.go                # 运行期库单元测试
+│   ├── result.go                      # protojson 编解码选项、ErrorHandler、NewToolHandler 与 RegisterTool
+│   ├── runtime_test.go                # 运行期基础单元测试
+│   └── server_test.go                 # Server 容器、选择器链、InMemorySession 与 StreamableHTTP 测试
 ├── proto/
 │   └── mcp/annotations/v1/
 │       └── annotations.proto          # 插件自带的方法级与字段级注解定义
@@ -170,6 +173,31 @@ type ToolMeta struct {
 	ReadOnly   bool   // 来自 (mcp.annotations.v1.tool).read_only
 }
 
+type ToolRegistrar interface {
+	AddTool(t *mcp.Tool, h mcp.ToolHandler)
+}
+type OptionProvider interface {
+	RegisterOptions() []RegisterOption
+}
+type ToolRecorder interface {
+	RecordTool(t *mcp.Tool, meta ToolMeta)
+}
+
+type RegisteredTool struct {
+	Tool *mcp.Tool
+	Meta ToolMeta
+}
+type ToolSelector func(ctx context.Context, tools []RegisteredTool) ([]RegisteredTool, error)
+type ServerOption interface { ... } // RegisterOption 同时实现 ServerOption
+
+func NewServer(opts ...ServerOption) *Server
+func WithName(name string) ServerOption
+func WithVersion(version string) ServerOption
+func WithMCPServerOptions(opts *mcp.ServerOptions) ServerOption
+func WithLogger(log *slog.Logger) ServerOption
+func WithToolSelector(s ...ToolSelector) ServerOption
+func ReadOnlyToolFilter(excludedOps ...string) ToolFilter
+
 type RegisterOption func(*RegisterOptions)
 
 func WithMiddleware(m ...Middleware) RegisterOption
@@ -177,6 +205,7 @@ func WithErrorHandler(fn ErrorHandler) RegisterOption
 func WithToolFilter(fn ToolFilter) RegisterOption
 func WithMarshalOptions(opts protojson.MarshalOptions) RegisterOption
 func WithUnmarshalOptions(opts protojson.UnmarshalOptions) RegisterOption
+func ApplyRegisterOptionsFor(s ToolRegistrar, defaults RegisterOptions, opts ...RegisterOption) *RegisterOptions
 
 func WithToolMeta(ctx context.Context, meta ToolMeta) context.Context
 func ToolMetaFromContext(ctx context.Context) (ToolMeta, bool)
@@ -228,9 +257,9 @@ func AccountServiceMCPTools() []mcpruntime.ToolMeta {
 	}
 }
 
-func RegisterAccountServiceMCPServer(s *mcp.Server, srv AccountServiceMCPServer, opts ...mcpruntime.RegisterOption) {
-	// 1. 解析 opts，初始化默认 MarshalOptions（联动 naming / enum_type）、UnmarshalOptions（默认 DiscardUnknown: true）、ErrorHandler 与 ToolFilter
-	// 2. 通过 mcpruntime.RegisterTool(s, &mcp.Tool{...}, tools[i], srv.<Method>, cfg) 完成过滤判断、中间件链预组装与 s.AddTool 注册
+func RegisterAccountServiceMCPServer(s mcpruntime.ToolRegistrar, srv AccountServiceMCPServer, opts ...mcpruntime.RegisterOption) {
+	// 1. 通过 ApplyRegisterOptionsFor 按 defaults -> Server.RegisterOptions() -> opts 顺序合并配置
+	// 2. 通过 mcpruntime.RegisterTool(s, &mcp.Tool{...}, tools[i], srv.<Method>, cfg) 完成过滤判断、中间件链预组装、s.AddTool 注册及 ToolRecorder 记录
 }
 ```
 
@@ -325,10 +354,10 @@ plugins:
 以下仅作为宿主侧使用生成代码的最小参考，具体认证、多租户上下文与权限映射由宿主自行决定：
 
 ```go
-mcpOpts := []mcpruntime.RegisterOption{
-	mcpruntime.WithToolFilter(func(meta mcpruntime.ToolMeta) bool {
-		return authz.IsAllowed(meta) // 事前裁剪：按编译期元数据过滤待注册的 Tool
-	}),
+mcpSrv := mcpruntime.NewServer(
+	mcpruntime.WithName(c.Name),
+	mcpruntime.WithVersion("v1.0.0"),
+	mcpruntime.WithToolFilter(mcpruntime.ReadOnlyToolFilter()),
 	mcpruntime.WithMiddleware(
 		mcpRecoveryMiddleware(),
 		mcpLoggingMiddleware(logger),
@@ -336,15 +365,14 @@ mcpOpts := []mcpruntime.RegisterOption{
 		mcpAuthzMiddleware(authorizer), // 事中鉴权：直接通过 mcpruntime.ToolMetaFromContext(ctx) 读取 HTTPMethod / HTTPPath / Operation
 	),
 	mcpruntime.WithErrorHandler(mcpErrorHandler), // 宿主侧错误脱敏与格式化
-}
-
-mcpSrv := mcp.NewServer(&mcp.Implementation{Name: c.Name, Version: "v1.0.0"}, nil)
-v1.RegisterAccountServiceMCPServer(mcpSrv, accounts, mcpOpts...)
+	mcpruntime.WithToolSelector(
+		mcpAuthzBatchSelector(authorizer), // 事前裁剪：tools/list 与 SelectTools 自动执行
+	),
+)
+v1.RegisterAccountServiceMCPServer(mcpSrv, accounts)
 
 // 对齐 MCP 2026-07-28 规范：使用无状态模式（原生校验 Mcp-Protocol-Version / Mcp-Method / Mcp-Name 请求头）
-handler := mcp.NewStreamableHTTPHandler(func(r *http.Request) *mcp.Server {
-	return mcpSrv
-}, &mcp.StreamableHTTPOptions{
+handler := mcpSrv.StreamableHTTPHandler(&mcp.StreamableHTTPOptions{
 	Stateless: true,
 })
 ```

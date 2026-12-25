@@ -50,15 +50,21 @@ plugins:
 
 ### 3. 注册到 MCP Server
 
-```go
-mcpSrv := mcp.NewServer(&mcp.Implementation{Name: "my-service", Version: "v1.0.0"}, nil)
+推荐使用 `runtime.Server` 容器集中配置横切能力（同时 100% 兼容直接传入 `*mcp.Server`）：
 
-v1.RegisterAccountServiceMCPServer(
-	mcpSrv,
-	accountServiceImpl,
+```go
+mcpSrv := mcpruntime.NewServer(
+	mcpruntime.WithName("my-service"),
+	mcpruntime.WithVersion("v1.0.0"),
+	mcpruntime.WithToolFilter(mcpruntime.ReadOnlyToolFilter()),
 	mcpruntime.WithMiddleware(recoveryMiddleware, authzMiddleware),
 	mcpruntime.WithErrorHandler(customErrorHandler),
 )
+
+v1.RegisterAccountServiceMCPServer(mcpSrv, accountServiceImpl)
+
+// 直接挂载为 StreamableHTTP Handler（或使用 mcpSrv.OpenInMemorySession(ctx) 进程内调用）
+handler := mcpSrv.StreamableHTTPHandler(&mcp.StreamableHTTPOptions{Stateless: true})
 ```
 
 ## 插件参数（`opt`）
