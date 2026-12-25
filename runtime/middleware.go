@@ -48,7 +48,15 @@ func (o *RegisterOptions) AllowTool(meta ToolMeta) bool {
 }
 
 // RegisterOption configures tool registration behavior.
+// RegisterOption also implements ServerOption so options like WithMiddleware and WithToolFilter
+// can be passed directly to NewServer as container defaults.
 type RegisterOption func(*RegisterOptions)
+
+func (opt RegisterOption) applyServer(s *Server) {
+	if opt != nil {
+		s.regOpts = append(s.regOpts, opt)
+	}
+}
 
 // WithMiddleware appends middlewares to the execution chain in registration order.
 func WithMiddleware(m ...Middleware) RegisterOption {

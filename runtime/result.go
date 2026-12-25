@@ -127,12 +127,13 @@ func NewToolHandler[ReqVal any, Req interface {
 }
 
 // RegisterTool conditionally registers tool on s when opts.AllowTool(meta) returns true,
-// binding it to a pre-built handler for invoke.
+// binding it to a pre-built handler for invoke. If s also implements ToolRecorder,
+// RecordTool is invoked after AddTool.
 func RegisterTool[ReqVal any, Req interface {
 	*ReqVal
 	proto.Message
 }, Reply proto.Message](
-	s *mcp.Server,
+	s ToolRegistrar,
 	tool *mcp.Tool,
 	meta ToolMeta,
 	invoke func(context.Context, Req) (Reply, error),
@@ -142,6 +143,9 @@ func RegisterTool[ReqVal any, Req interface {
 		return
 	}
 	s.AddTool(tool, NewToolHandler(meta, invoke, opts))
+	if rec, ok := s.(ToolRecorder); ok {
+		rec.RecordTool(tool, meta)
+	}
 }
 
 // ExecuteTool runs the standard generated MCP tool lifecycle:
