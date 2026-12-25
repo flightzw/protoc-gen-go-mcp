@@ -47,8 +47,8 @@ func TaskServiceMCPTools() []runtime.ToolMeta {
 	}
 }
 
-func RegisterTaskServiceMCPServer(s *mcp.Server, srv TaskServiceMCPServer, opts ...runtime.RegisterOption) {
-	cfg := runtime.ApplyRegisterOptions(runtime.RegisterOptions{
+func RegisterTaskServiceMCPServer(s runtime.ToolRegistrar, srv TaskServiceMCPServer, opts ...runtime.RegisterOption) {
+	cfg := runtime.ApplyRegisterOptionsFor(s, runtime.RegisterOptions{
 		MarshalOptions: protojson.MarshalOptions{
 			UseProtoNames:  false,
 			UseEnumNumbers: false,

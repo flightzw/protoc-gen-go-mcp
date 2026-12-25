@@ -91,32 +91,27 @@ func main() {
 	readOnly := flag.Bool("readonly", false, "only register read-only MCP tools")
 	flag.Parse()
 
-	for _, meta := range taskv1.TaskServiceMCPTools() {
-		log.Printf("discovered tool=%s op=%s read_only=%v", meta.Name, meta.Operation, meta.ReadOnly)
-	}
-
-	opts := []mcpruntime.RegisterOption{
+	opts := []mcpruntime.ServerOption{
+		mcpruntime.WithName("task-mcp-example"),
+		mcpruntime.WithVersion("v0.3.0"),
 		mcpruntime.WithMiddleware(loggingMiddleware()),
 	}
 	if *readOnly {
-		opts = append(opts, mcpruntime.WithToolFilter(func(meta mcpruntime.ToolMeta) bool {
-			return meta.ReadOnly
-		}))
+		opts = append(opts, mcpruntime.WithToolFilter(mcpruntime.ReadOnlyToolFilter()))
 	}
 
-	mcpSrv := mcp.NewServer(&mcp.Implementation{
-		Name:    "task-mcp-example",
-		Version: "v0.1.0",
-	}, nil)
-	taskv1.RegisterTaskServiceMCPServer(mcpSrv, newTaskService(), opts...)
+	mcpSrv := mcpruntime.NewServer(opts...)
+	taskv1.RegisterTaskServiceMCPServer(mcpSrv, newTaskService())
 
-	handler := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server {
-		return mcpSrv
-	}, &mcp.StreamableHTTPOptions{
+	for _, rt := range mcpSrv.RegisteredTools() {
+		log.Printf("registered tool=%s op=%s read_only=%v", rt.Meta.Name, rt.Meta.Operation, rt.Meta.ReadOnly)
+	}
+
+	handler := mcpSrv.StreamableHTTPHandler(&mcp.StreamableHTTPOptions{
 		Stateless: true,
 	})
 
-	log.Printf("listening on %s/mcp (readonly=%v)", *addr, *readOnly)
+	log.Printf("listening on %s (readonly=%v)", *addr, *readOnly)
 	if err := http.ListenAndServe(*addr, handler); err != nil {
 		log.Fatal(err)
 	}
