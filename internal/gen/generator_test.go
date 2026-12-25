@@ -431,6 +431,12 @@ func TestGenerateFileFullSchemaAndCodeValidity(t *testing.T) {
 			if strings.Contains(normalized, `"HEAD"`) || strings.Contains(normalized, `"/demo/v1/health"`) {
 				t.Fatalf("expected custom HTTP pattern to be ignored:\n%s", content)
 			}
+			if !strings.Contains(normalized, `func RegisterAccountServiceMCPServer(s runtime.ToolRegistrar, srv AccountServiceMCPServer, opts ...runtime.RegisterOption)`) {
+				t.Fatalf("expected ToolRegistrar signature in RegisterAccountServiceMCPServer:\n%s", content)
+			}
+			if !strings.Contains(normalized, `runtime.ApplyRegisterOptionsFor(s, runtime.RegisterOptions{`) {
+				t.Fatalf("expected ApplyRegisterOptionsFor call in RegisterAccountServiceMCPServer:\n%s", content)
+			}
 			if !strings.Contains(normalized, `runtime.RegisterTool(s, &mcp.Tool{`) {
 				t.Fatalf("expected runtime.RegisterTool call in RegisterAccountServiceMCPServer:\n%s", content)
 			}

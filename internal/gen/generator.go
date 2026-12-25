@@ -63,7 +63,7 @@ type fileTemplateData struct {
 	UseEnumNumbers           bool
 	ContextType              string
 	JSONRawMessageType       string
-	MCPServerType            string
+	ToolRegistrarType        string
 	MCPToolType              string
 	MCPToolAnnotationsType   string
 	MarshalOptionsType       string
@@ -162,7 +162,7 @@ func buildFileTemplateData(
 		UseEnumNumbers:           cfg.EnumType == EnumTypeInteger,
 		ContextType:              g.QualifiedGoIdent(contextPackage.Ident("Context")),
 		JSONRawMessageType:       g.QualifiedGoIdent(jsonPackage.Ident("RawMessage")),
-		MCPServerType:            g.QualifiedGoIdent(mcpPackage.Ident("Server")),
+		ToolRegistrarType:        g.QualifiedGoIdent(runtimePackage.Ident("ToolRegistrar")),
 		MCPToolType:              g.QualifiedGoIdent(mcpPackage.Ident("Tool")),
 		MCPToolAnnotationsType:   g.QualifiedGoIdent(mcpPackage.Ident("ToolAnnotations")),
 		MarshalOptionsType:       g.QualifiedGoIdent(protojsonPackage.Ident("MarshalOptions")),
@@ -170,7 +170,7 @@ func buildFileTemplateData(
 		ToolMetaType:             g.QualifiedGoIdent(runtimePackage.Ident("ToolMeta")),
 		RegisterOptionType:       g.QualifiedGoIdent(runtimePackage.Ident("RegisterOption")),
 		RegisterOptionsType:      g.QualifiedGoIdent(runtimePackage.Ident("RegisterOptions")),
-		ApplyRegisterOptionsFunc: g.QualifiedGoIdent(runtimePackage.Ident("ApplyRegisterOptions")),
+		ApplyRegisterOptionsFunc: g.QualifiedGoIdent(runtimePackage.Ident("ApplyRegisterOptionsFor")),
 		RegisterToolFunc:         g.QualifiedGoIdent(runtimePackage.Ident("RegisterTool")),
 		BoolPtrFunc:              g.QualifiedGoIdent(runtimePackage.Ident("BoolPtr")),
 		Services:                 make([]serviceTemplateData, 0, len(services)),

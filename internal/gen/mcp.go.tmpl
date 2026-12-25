@@ -42,8 +42,8 @@ func {{ .ServiceName }}MCPTools() []{{ $.ToolMetaType }} {
 	}
 }
 
-func Register{{ .ServiceName }}MCPServer(s *{{ $.MCPServerType }}, srv {{ .InterfaceName }}, opts ...{{ $.RegisterOptionType }}) {
-	cfg := {{ $.ApplyRegisterOptionsFunc }}({{ $.RegisterOptionsType }}{
+func Register{{ .ServiceName }}MCPServer(s {{ $.ToolRegistrarType }}, srv {{ .InterfaceName }}, opts ...{{ $.RegisterOptionType }}) {
+	cfg := {{ $.ApplyRegisterOptionsFunc }}(s, {{ $.RegisterOptionsType }}{
 		MarshalOptions: {{ $.MarshalOptionsType }}{
 			UseProtoNames:  {{ $.UseProtoNames }},
 			UseEnumNumbers: {{ $.UseEnumNumbers }},
